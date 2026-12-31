@@ -30,7 +30,7 @@ class DownloadQueueManager(
 
     fun enqueueTrack(track: Track) {
         val saved = repo.upsertTrack(track)
-        if (saved.downloaded || saved.videoId == null) return
+        if (saved.downloaded) return
 
         val netType = if (repo.settings.value.wifiOnlyDownloads) {
             NetworkType.UNMETERED

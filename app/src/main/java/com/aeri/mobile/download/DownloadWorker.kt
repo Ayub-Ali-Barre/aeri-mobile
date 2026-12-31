@@ -25,11 +25,23 @@ class DownloadWorker(
         val title = inputData.getString(KEY_TITLE) ?: "Låt"
         val app = applicationContext as AeriApp
         val repo = app.repository
-        val track = repo.library.value.tracks.firstOrNull { it.id == trackId }
+        var track = repo.library.value.tracks.firstOrNull { it.id == trackId }
             ?: return Result.failure()
 
-        val vid = track.videoId ?: return Result.failure()
-        setForeground(createForegroundInfo(title, 0))
+        runCatching { setForeground(createForegroundInfo(title, 0)) }
+
+        var vid = track.videoId
+        if (vid == null) {
+            val q = if (track.artist.isNotBlank() && track.artist != "Okänd artist") {
+                "${track.artist} ${track.title}"
+            } else {
+                track.title
+            }
+            val matched = app.youTube.searchFirst(q) ?: return Result.failure()
+            track = repo.replaceTrack(track.id, matched)
+            vid = track.videoId ?: return Result.failure()
+        }
+        val effectiveTrackId = track.id
 
         val quality = repo.settings.value.audioQuality
         val resolved = app.youTube.resolveAudioStream(vid, quality).getOrElse {
@@ -71,8 +83,8 @@ class DownloadWorker(
                                 val pct = ((downloaded * 100) / total).toInt().coerceIn(0, 100)
                                 if (pct != lastPct && pct % 5 == 0) {
                                     lastPct = pct
-                                    setProgress(workDataOf(KEY_PROGRESS to pct, KEY_TRACK_ID to trackId))
-                                    setForegroundAsync(createForegroundInfo(title, pct))
+                                    setProgress(workDataOf(KEY_PROGRESS to pct, KEY_TRACK_ID to effectiveTrackId))
+                                    runCatching { setForegroundAsync(createForegroundInfo(title, pct)) }
                                 }
                             }
                         }
@@ -85,8 +97,8 @@ class DownloadWorker(
                 tmpFile.copyTo(finalFile, overwrite = true)
                 tmpFile.delete()
             }
-            repo.markDownloaded(trackId, finalFile.absolutePath)
-            Result.success(workDataOf(KEY_TRACK_ID to trackId))
+            repo.markDownloaded(effectiveTrackId, finalFile.absolutePath)
+            Result.success(workDataOf(KEY_TRACK_ID to effectiveTrackId))
         } catch (_: Exception) {
             tmpFile.delete()
             if (runAttemptCount < 2) Result.retry() else Result.failure()

@@ -173,15 +173,30 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
         playJob?.cancel()
         playJob = viewModelScope.launch {
-            val localFile = saved.localPath?.let { File(it) }?.takeIf { it.exists() }
+            var activeTrack = saved
+            val localFile = activeTrack.localPath?.let { File(it) }?.takeIf { it.exists() }
             val uri: Uri? = if (localFile != null) {
                 Uri.fromFile(localFile)
             } else {
-                val vid = saved.videoId
+                var vid = activeTrack.videoId
+                if (vid == null) {
+                    val q = if (activeTrack.artist.isNotBlank() && activeTrack.artist != "Okänd artist") {
+                        "${activeTrack.artist} ${activeTrack.title}"
+                    } else {
+                        activeTrack.title
+                    }
+                    val matched = app.youTube.searchFirst(q)
+                    if (matched != null) {
+                        activeTrack = repo.replaceTrack(activeTrack.id, matched)
+                        vid = activeTrack.videoId
+                        _playerState.value = _playerState.value.copy(currentTrack = activeTrack)
+                        extractCoverAccent(activeTrack.effectiveCoverUrl)
+                    }
+                }
                 if (vid == null) {
                     _playerState.value = _playerState.value.copy(
                         isBuffering = false,
-                        errorMessage = "Låten saknar lokal fil eller YouTube-ID."
+                        errorMessage = "Kunde inte hitta låten på YouTube Music."
                     )
                     return@launch
                 }
@@ -197,17 +212,17 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
             val ctrl = controller ?: return@launch
             val metadata = MediaMetadata.Builder()
-                .setTitle(saved.title)
-                .setArtist(saved.artist)
-                .setAlbumTitle(saved.album)
+                .setTitle(activeTrack.title)
+                .setArtist(activeTrack.artist)
+                .setAlbumTitle(activeTrack.album)
                 .apply {
-                    saved.effectiveCoverUrl?.let { setArtworkUri(Uri.parse(it)) }
+                    activeTrack.effectiveCoverUrl?.let { setArtworkUri(Uri.parse(it)) }
                 }
                 .build()
 
             val mediaItem = MediaItem.Builder()
                 .setUri(uri)
-                .setMediaId(saved.id)
+                .setMediaId(activeTrack.id)
                 .setMediaMetadata(metadata)
                 .build()
 

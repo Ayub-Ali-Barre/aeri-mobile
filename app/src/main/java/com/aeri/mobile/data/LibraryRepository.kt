@@ -251,6 +251,32 @@ class LibraryRepository(private val context: Context) {
         }
     }
 
+    fun replaceTrack(oldId: String, newTrack: Track): Track {
+        var result = newTrack
+        _library.update { cur ->
+            val existingNew = cur.tracks.firstOrNull { it.id == newTrack.id }
+            val oldTrack = cur.tracks.firstOrNull { it.id == oldId }
+            val merged = newTrack.copy(
+                liked = existingNew?.liked ?: oldTrack?.liked ?: newTrack.liked,
+                downloaded = existingNew?.downloaded ?: false,
+                localPath = existingNew?.localPath,
+                coverUrl = newTrack.coverUrl ?: existingNew?.coverUrl ?: oldTrack?.coverUrl
+            )
+            result = merged
+            val newTracks = cur.tracks
+                .filter { it.id != oldId && it.id != merged.id } + merged
+            val newPlaylists = cur.playlists.map { pl ->
+                if (pl.trackIds.contains(oldId)) {
+                    pl.copy(trackIds = pl.trackIds.map { if (it == oldId) merged.id else it }.distinct())
+                } else pl
+            }
+            val next = cur.copy(tracks = newTracks, playlists = newPlaylists)
+            persistLibrary(next)
+            next
+        }
+        return result
+    }
+
     fun downloadsSizeMb(): Double {
         val bytes = downloadsDir.listFiles()?.sumOf { it.length() } ?: 0L
         return bytes / (1024.0 * 1024.0)
