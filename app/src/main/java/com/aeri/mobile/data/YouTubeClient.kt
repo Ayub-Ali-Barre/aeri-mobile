@@ -2,25 +2,18 @@ package com.aeri.mobile.data
 
 import com.aeri.mobile.model.AudioQuality
 import com.aeri.mobile.model.Track
+import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
-import kotlinx.serialization.json.Json
-import kotlinx.serialization.json.JsonArray
-import kotlinx.serialization.json.JsonElement
-import kotlinx.serialization.json.JsonObject
-import kotlinx.serialization.json.buildJsonObject
-import kotlinx.serialization.json.jsonArray
-import kotlinx.serialization.json.jsonObject
-import kotlinx.serialization.json.jsonPrimitive
-import kotlinx.serialization.json.put
-import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.OkHttpClient
-import okhttp3.Request
-import okhttp3.RequestBody.Companion.toRequestBody
 import org.schabi.newpipe.extractor.ServiceList
 import org.schabi.newpipe.extractor.playlist.PlaylistInfo
+import org.schabi.newpipe.extractor.search.SearchInfo
 import org.schabi.newpipe.extractor.stream.StreamInfo
 import org.schabi.newpipe.extractor.stream.StreamInfoItem
+import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.TimeUnit
 import kotlin.math.abs
 
@@ -35,46 +28,82 @@ data class ImportedPlaylist(
     val tracks: List<Track>
 )
 
+private data class CachedStream(
+    val stream: ResolvedAudioStream,
+    val quality: AudioQuality,
+    val cachedAtMs: Long
+)
+
+private data class CachedSearch(
+    val tracks: List<Track>,
+    val cachedAtMs: Long
+)
+
 class YouTubeClient {
     val http: OkHttpClient = OkHttpClient.Builder()
-        .connectTimeout(15, TimeUnit.SECONDS)
-        .readTimeout(30, TimeUnit.SECONDS)
+        .connectTimeout(12, TimeUnit.SECONDS)
+        .readTimeout(20, TimeUnit.SECONDS)
         .followRedirects(true)
         .build()
 
-    private val json = Json { ignoreUnknownKeys = true }
+    private val prefetchScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+    private val streamCache = ConcurrentHashMap<String, CachedStream>()
+    private val searchCache = ConcurrentHashMap<String, CachedSearch>()
+    private val inFlightStreams = ConcurrentHashMap<String, Boolean>()
+
+    companion object {
+        private const val STREAM_TTL_MS = 4 * 60 * 60 * 1000L // 4 timmar
+        private const val SEARCH_TTL_MS = 10 * 60 * 1000L // 10 minuter
+    }
 
     suspend fun searchTracks(query: String): Result<List<Track>> = withContext(Dispatchers.IO) {
-        runCatching {
-            val payload = buildJsonObject {
-                put("context", buildJsonObject {
-                    put("client", buildJsonObject {
-                        put("clientName", "WEB_REMIX")
-                        put("clientVersion", "1.20241120.01.00")
-                        put("hl", "sv")
-                        put("gl", "SE")
-                    })
-                })
-                put("query", query)
-                put("params", "EgWKAQIIAWoKEAMQBBAJEAoQBQ%3D%3D")
-            }.toString()
-
-            val req = Request.Builder()
-                .url("https://music.youtube.com/youtubei/v1/search?prettyPrint=false")
-                .addHeader("User-Agent", "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36")
-                .addHeader("Content-Type", "application/json")
-                .addHeader("Origin", "https://music.youtube.com")
-                .post(payload.toRequestBody("application/json".toMediaType()))
-                .build()
-
-            http.newCall(req).execute().use { resp ->
-                if (!resp.isSuccessful) error("YouTube-sökning misslyckades (HTTP ${resp.code})")
-                val body = resp.body?.string().orEmpty()
-                val root = json.parseToJsonElement(body)
-                val out = mutableListOf<Track>()
-                collectTracks(root, out)
-                out
+        val key = query.trim().lowercase()
+        val now = System.currentTimeMillis()
+        searchCache[key]?.let { cached ->
+            if (now - cached.cachedAtMs < SEARCH_TTL_MS) {
+                return@withContext Result.success(cached.tracks)
             }
+        }
+
+        runCatching {
+            val yt = ServiceList.YouTube
+            val qh = runCatching {
+                yt.searchQHFactory.fromQuery(query, listOf("music_songs"), "")
+            }.getOrElse {
+                yt.searchQHFactory.fromQuery(query, emptyList(), "")
+            }
+
+            val info = SearchInfo.getInfo(yt, qh)
+            var items = info.relatedItems.filterIsInstance<StreamInfoItem>()
+            if (items.isEmpty()) {
+                val fallbackQh = yt.searchQHFactory.fromQuery(query, emptyList(), "")
+                items = SearchInfo.getInfo(yt, fallbackQh)
+                    .relatedItems
+                    .filterIsInstance<StreamInfoItem>()
+            }
+
+            val tracks = items.take(25).mapNotNull { item ->
+                val vid = extractVideoId(item.url) ?: return@mapNotNull null
+                val thumb = item.thumbnails.lastOrNull()?.url
+                    ?: "https://i.ytimg.com/vi/$vid/hqdefault.jpg"
+                Track(
+                    id = "yt:$vid",
+                    title = item.name.orEmpty().ifBlank { "Okänd låt" },
+                    artist = item.uploaderName.orEmpty().ifBlank { "Okänd artist" },
+                    album = "YouTube Music",
+                    durationSecs = item.duration.toInt().coerceAtLeast(0),
+                    coverUrl = thumb,
+                    coverColor = colorFromId(vid)
+                )
+            }
+            if (tracks.isNotEmpty()) {
+                searchCache[key] = CachedSearch(tracks, now)
+                // Förladda första 2 träffarna i bakgrunden så uppspelning startar direkt
+                tracks.take(2).forEach { t ->
+                    t.videoId?.let { prefetchStream(it, AudioQuality.HIGH) }
+                }
+            }
+            tracks
         }
     }
 
@@ -90,7 +119,7 @@ class YouTubeClient {
 
             var page = info.nextPage
             var pagesLoaded = 0
-            while (page != null && pagesLoaded < 4 && items.size < 150) {
+            while (page != null && pagesLoaded < 6 && items.size < 250) {
                 val more = PlaylistInfo.getMoreItems(ServiceList.YouTube, normalizedUrl, page)
                 items.addAll(more.items.filterIsInstance<StreamInfoItem>())
                 page = more.nextPage
@@ -118,8 +147,31 @@ class YouTubeClient {
         }
     }
 
+    fun prefetchStream(videoId: String, quality: AudioQuality) {
+        val now = System.currentTimeMillis()
+        val cached = streamCache[videoId]
+        if (cached != null && cached.quality == quality && now - cached.cachedAtMs < STREAM_TTL_MS) {
+            return
+        }
+        if (inFlightStreams.putIfAbsent(videoId, true) != null) return
+        prefetchScope.launch {
+            try {
+                resolveAudioStream(videoId, quality)
+            } finally {
+                inFlightStreams.remove(videoId)
+            }
+        }
+    }
+
     suspend fun resolveAudioStream(videoId: String, quality: AudioQuality): Result<ResolvedAudioStream> =
         withContext(Dispatchers.IO) {
+            val now = System.currentTimeMillis()
+            streamCache[videoId]?.let { cached ->
+                if (cached.quality == quality && now - cached.cachedAtMs < STREAM_TTL_MS) {
+                    return@withContext Result.success(cached.stream)
+                }
+            }
+
             runCatching {
                 val info = StreamInfo.getInfo("https://www.youtube.com/watch?v=$videoId")
                 val streams = info.audioStreams
@@ -137,11 +189,13 @@ class YouTubeClient {
                 val url = picked.content
                 if (url.isBlank()) error("Tom ljudström-URL.")
                 val ext = picked.format?.suffix?.lowercase() ?: "m4a"
-                ResolvedAudioStream(
+                val resolved = ResolvedAudioStream(
                     url = url,
                     ext = ext,
                     bitrate = picked.averageBitrate
                 )
+                streamCache[videoId] = CachedStream(resolved, quality, System.currentTimeMillis())
+                resolved
             }
         }
 
@@ -158,102 +212,6 @@ class YouTubeClient {
         val match = Regex("[?&]v=([a-zA-Z0-9_-]{11})").find(url)
             ?: Regex("youtu\\.be/([a-zA-Z0-9_-]{11})").find(url)
         return match?.groupValues?.getOrNull(1)
-    }
-
-    private fun collectTracks(el: JsonElement, out: MutableList<Track>) {
-        if (out.size >= 25) return
-        when (el) {
-            is JsonObject -> {
-                el["musicResponsiveListItemRenderer"]?.let { renderer ->
-                    parseRenderer(renderer)?.let { t ->
-                        if (out.none { it.id == t.id }) out.add(t)
-                    }
-                }
-                for (v in el.values) collectTracks(v, out)
-            }
-            is JsonArray -> {
-                for (v in el) collectTracks(v, out)
-            }
-            else -> Unit
-        }
-    }
-
-    private fun parseRenderer(r: JsonElement): Track? {
-        val obj = r as? JsonObject ?: return null
-        val vid = obj["playlistItemData"]?.jsonObject?.get("videoId")?.jsonPrimitive?.content
-            ?: obj.digString("overlay", "musicItemThumbnailOverlayRenderer", "content", "musicPlayButtonRenderer", "playNavigationEndpoint", "watchEndpoint", "videoId")
-            ?: return null
-
-        val cols = obj["flexColumns"]?.jsonArray ?: return null
-        val title = cols.getOrNull(0)
-            ?.digString("musicResponsiveListItemFlexColumnRenderer", "text", "runs", "0", "text")
-            ?: return null
-
-        var artist = "Okänd artist"
-        var album = "YouTube Music"
-        var durationSecs = 210
-
-        val runs = cols.getOrNull(1)
-            ?.dig("musicResponsiveListItemFlexColumnRenderer", "text", "runs") as? JsonArray
-        if (runs != null) {
-            val parts = runs.mapNotNull { it.jsonObject["text"]?.jsonPrimitive?.content }
-                .filter { it != " • " && it != " · " && it.isNotBlank() }
-            if (parts.isNotEmpty()) artist = parts.first()
-            for (p in parts) {
-                parseDuration(p)?.let { durationSecs = it }
-            }
-            if (parts.size >= 3 && parseDuration(parts[1]) == null) {
-                album = parts[1]
-            }
-        }
-
-        val thumb = (obj.dig("thumbnail", "musicThumbnailRenderer", "thumbnail", "thumbnails") as? JsonArray)
-            ?.lastOrNull()?.jsonObject?.get("url")?.jsonPrimitive?.content
-            ?: "https://i.ytimg.com/vi/$vid/hqdefault.jpg"
-
-        return Track(
-            id = "yt:$vid",
-            title = title,
-            artist = artist,
-            album = album,
-            durationSecs = durationSecs,
-            coverUrl = thumb,
-            coverColor = colorFromId(vid)
-        )
-    }
-
-    private fun JsonElement.dig(vararg keys: String): JsonElement? {
-        var cur: JsonElement? = this
-        for (k in keys) {
-            cur = when (cur) {
-                is JsonObject -> cur[k]
-                is JsonArray -> k.toIntOrNull()?.let { cur.getOrNull(it) }
-                else -> null
-            }
-            if (cur == null) return null
-        }
-        return cur
-    }
-
-    private fun JsonElement.digString(vararg keys: String): String? =
-        dig(*keys)?.jsonPrimitive?.content
-
-    private fun parseDuration(s: String): Int? {
-        val parts = s.trim().split(":")
-        return when (parts.size) {
-            2 -> {
-                val m = parts[0].toIntOrNull() ?: return null
-                val sec = parts[1].toIntOrNull() ?: return null
-                m * 60 + sec
-            }
-            3 -> {
-                val h = parts[0].toIntOrNull() ?: return null
-                val m = parts[1].toIntOrNull() ?: return null
-                val sec = parts[2].toIntOrNull() ?: return null
-                h * 3600 + m * 60 + sec
-            }
-            else -> null
-        }
     }
 
     private fun colorFromId(id: String): Int {

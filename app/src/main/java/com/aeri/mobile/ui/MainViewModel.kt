@@ -167,6 +167,13 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         extractCoverAccent(saved.effectiveCoverUrl)
         loadLyricsFor(saved)
 
+        // Förladda nästa 2 låtar i kön i bakgrunden för 0 ms byte
+        _playerState.value.queue.take(2).forEach { qTrack ->
+            if (!qTrack.downloaded) {
+                qTrack.videoId?.let { app.youTube.prefetchStream(it, settings.value.audioQuality) }
+            }
+        }
+
         if (settings.value.autoCachePlayed && !saved.downloaded && saved.videoId != null) {
             app.downloader.enqueueTrack(saved)
         }

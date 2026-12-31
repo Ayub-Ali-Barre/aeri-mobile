@@ -1,6 +1,7 @@
 package com.aeri.mobile.ui
 
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -18,6 +19,7 @@ import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.itemsIndexed
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
@@ -36,8 +38,6 @@ import androidx.compose.material.icons.rounded.Shuffle
 import androidx.compose.material.icons.rounded.SkipNext
 import androidx.compose.material.icons.rounded.SkipPrevious
 import androidx.compose.material3.CircularProgressIndicator
-import androidx.compose.material3.FilterChip
-import androidx.compose.material3.FilterChipDefaults
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.Slider
@@ -45,6 +45,7 @@ import androidx.compose.material3.SliderDefaults
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -89,7 +90,11 @@ fun NowPlayingSheet(
 
     val bgBrush = if (colors.useAccentGradient) {
         Brush.verticalGradient(
-            listOf(colors.accent.copy(alpha = 0.28f), colors.bg, colors.bg)
+            listOf(
+                colors.accent.copy(alpha = 0.42f),
+                colors.accent.copy(alpha = 0.14f),
+                colors.bg
+            )
         )
     } else {
         Brush.verticalGradient(listOf(colors.bg, colors.bg))
@@ -101,7 +106,7 @@ fun NowPlayingSheet(
             .background(bgBrush)
             .statusBarsPadding()
             .navigationBarsPadding()
-            .padding(horizontal = 20.dp)
+            .padding(horizontal = 22.dp)
     ) {
         // Topp-rad
         Row(
@@ -114,13 +119,22 @@ fun NowPlayingSheet(
             IconButton(onClick = onDismiss) {
                 Icon(Icons.Rounded.KeyboardArrowDown, contentDescription = "Stäng", tint = colors.textPrimary)
             }
-            Text(
-                text = "SPELAS NU",
-                color = colors.textDim,
-                fontSize = 11.sp,
-                fontWeight = FontWeight.SemiBold,
-                letterSpacing = 1.2.sp
-            )
+
+            // Aeri frostad pill-växlare
+            Row(
+                modifier = Modifier
+                    .clip(RoundedCornerShape(20.dp))
+                    .background(colors.surface.copy(alpha = 0.65f))
+                    .border(0.6.dp, colors.borderSubtle, RoundedCornerShape(20.dp))
+                    .padding(3.dp),
+                horizontalArrangement = Arrangement.spacedBy(2.dp)
+            ) {
+                PillTab("Spelare", tab == null) { tab = null }
+                for (t in NowPlayingTab.entries) {
+                    PillTab(t.label, tab == t) { tab = t }
+                }
+            }
+
             val isDownloading = activeDownloads.contains(track.id)
             IconButton(onClick = { if (!track.downloaded && !isDownloading) onDownloadTrack(track) }) {
                 when {
@@ -143,34 +157,7 @@ fun NowPlayingSheet(
             }
         }
 
-        // Flikar för Låttext / Kö (valfritt läge)
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.CenterHorizontally)
-        ) {
-            FilterChip(
-                selected = tab == null,
-                onClick = { tab = null },
-                label = { Text("Spelare") },
-                colors = FilterChipDefaults.filterChipColors(
-                    selectedContainerColor = colors.accent,
-                    selectedLabelColor = Color.White
-                )
-            )
-            for (t in NowPlayingTab.entries) {
-                FilterChip(
-                    selected = tab == t,
-                    onClick = { tab = t },
-                    label = { Text(t.label) },
-                    colors = FilterChipDefaults.filterChipColors(
-                        selectedContainerColor = colors.accent,
-                        selectedLabelColor = Color.White
-                    )
-                )
-            }
-        }
-
-        Spacer(Modifier.height(12.dp))
+        Spacer(Modifier.height(10.dp))
 
         when (tab) {
             null -> {
@@ -180,10 +167,10 @@ fun NowPlayingSheet(
                     fallbackTitle = track.title,
                     fallbackColor = track.coverColor,
                     modifier = Modifier
-                        .fillMaxWidth(0.84f)
+                        .fillMaxWidth(0.88f)
                         .aspectRatio(1f)
                         .align(Alignment.CenterHorizontally)
-                        .shadow(24.dp, RoundedCornerShape(colors.coverRadius)),
+                        .shadow(28.dp, RoundedCornerShape(colors.coverRadius)),
                     radius = colors.coverRadius
                 )
                 Spacer(Modifier.weight(0.5f))
@@ -196,15 +183,16 @@ fun NowPlayingSheet(
                         Text(
                             text = track.title,
                             color = colors.textPrimary,
-                            fontSize = 24.sp,
+                            fontSize = 25.sp,
                             fontWeight = FontWeight.Bold,
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis
                         )
+                        Spacer(Modifier.height(2.dp))
                         Text(
                             text = track.artist,
                             color = colors.textDim,
-                            fontSize = 15.sp,
+                            fontSize = 16.sp,
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis
                         )
@@ -258,11 +246,10 @@ fun NowPlayingSheet(
 
                 Spacer(Modifier.height(12.dp))
 
-                // Kontroller: Shuffle, Föregående, Spela/Pausa, Nästa, Loop
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .padding(bottom = 24.dp),
+                        .padding(bottom = 26.dp),
                     horizontalArrangement = Arrangement.SpaceEvenly,
                     verticalAlignment = Alignment.CenterVertically
                 ) {
@@ -283,7 +270,8 @@ fun NowPlayingSheet(
                     }
                     Box(
                         modifier = Modifier
-                            .size(66.dp)
+                            .size(68.dp)
+                            .shadow(14.dp, CircleShape)
                             .clip(CircleShape)
                             .background(colors.accent)
                             .clickable(onClick = onTogglePlay),
@@ -337,18 +325,26 @@ fun NowPlayingSheet(
                         Text("Ingen låttext hittades för denna låt.", color = colors.textDim)
                     }
                 } else {
+                    val listState = rememberLazyListState()
                     val activeIdx = state.lyrics.indexOfLast { it.timeSecs <= state.positionSecs + 0.3f }
+                    LaunchedEffect(activeIdx) {
+                        if (activeIdx >= 2) {
+                            listState.animateScrollToItem((activeIdx - 2).coerceAtLeast(0))
+                        }
+                    }
                     LazyColumn(
+                        state = listState,
                         modifier = Modifier.fillMaxSize(),
-                        verticalArrangement = Arrangement.spacedBy(12.dp)
+                        verticalArrangement = Arrangement.spacedBy(14.dp)
                     ) {
                         itemsIndexed(state.lyrics) { idx, line ->
                             val isActive = idx == activeIdx
                             Text(
                                 text = line.text,
-                                color = if (isActive) colors.textPrimary else colors.textDim.copy(alpha = 0.65f),
-                                fontSize = if (isActive) 20.sp else 16.sp,
-                                fontWeight = if (isActive) FontWeight.Bold else FontWeight.Normal,
+                                color = if (isActive) Color.White else colors.textDim.copy(alpha = 0.42f),
+                                fontSize = if (isActive) 22.sp else 17.sp,
+                                fontWeight = if (isActive) FontWeight.Bold else FontWeight.Medium,
+                                lineHeight = if (isActive) 28.sp else 22.sp,
                                 modifier = Modifier
                                     .fillMaxWidth()
                                     .clip(RoundedCornerShape(8.dp))
@@ -432,5 +428,24 @@ fun NowPlayingSheet(
                 }
             }
         }
+    }
+}
+
+@Composable
+private fun PillTab(label: String, selected: Boolean, onClick: () -> Unit) {
+    val colors = LocalAeriColors.current
+    Box(
+        modifier = Modifier
+            .clip(RoundedCornerShape(16.dp))
+            .background(if (selected) colors.accent else Color.Transparent)
+            .clickable(onClick = onClick)
+            .padding(horizontal = 14.dp, vertical = 6.dp)
+    ) {
+        Text(
+            text = label,
+            color = if (selected) Color.White else colors.textDim,
+            fontSize = 12.5.sp,
+            fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium
+        )
     }
 }
