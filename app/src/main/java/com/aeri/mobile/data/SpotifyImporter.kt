@@ -358,19 +358,18 @@ class SpotifyImporter(private val yt: YouTubeClient) {
         items: List<Pair<String, String>>,
         onProgress: (done: Int, total: Int) -> Unit
     ): List<Track> = coroutineScope {
-        val total = items.size
+        // Matcha de första 8 låtarna direkt (~2 sek) så importen blir supersnabb;
+        // resterande låtar matchas automatiskt on-demand vid uppspelning/nedladdning.
+        val eagerCount = items.size.coerceAtMost(8)
+        val total = eagerCount
         val completed = AtomicInteger(0)
-        val sem = Semaphore(3)
+        val sem = Semaphore(4)
 
-        items.mapIndexed { idx, (title, artist) ->
+        val eager = items.take(eagerCount).mapIndexed { idx, (title, artist) ->
             async(Dispatchers.IO) {
                 sem.withPermit {
                     val query = if (artist.isNotBlank()) "$artist $title" else title
-                    var match = yt.searchFirst(query)
-                    if (match == null) {
-                        delay(250)
-                        match = yt.searchFirst(title)
-                    }
+                    val match = yt.searchFirst(query) ?: yt.searchFirst(title)
                     val done = completed.incrementAndGet()
                     onProgress(done, total)
                     match ?: Track(
@@ -384,6 +383,19 @@ class SpotifyImporter(private val yt: YouTubeClient) {
                 }
             }
         }.awaitAll()
+
+        val rest = items.drop(eagerCount).mapIndexed { i, (title, artist) ->
+            val idx = eagerCount + i
+            Track(
+                id = "sp_${idx}_${title.hashCode()}",
+                title = title,
+                artist = artist.ifBlank { "Okänd artist" },
+                album = "Spotify-import",
+                durationSecs = 200,
+                coverColor = 0xFF1DB954.toInt()
+            )
+        }
+        eager + rest
     }
 
     private fun extractSpotifyPlaylistId(input: String): String? {

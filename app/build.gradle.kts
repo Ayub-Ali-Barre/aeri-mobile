@@ -79,4 +79,6 @@ dependencies {
 
     // Native YouTube audio stream & playlist extraction (NewPipeExtractor)
     implementation("com.github.TeamNewPipe:NewPipeExtractor:v0.27.3")
+
+    testImplementation("junit:junit:4.13.2")
 }
